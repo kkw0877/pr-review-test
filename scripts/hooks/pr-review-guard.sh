@@ -1,7 +1,9 @@
 #!/bin/bash
 # PR Review Guard Hook — PreToolUse[Bash]
-# gh pr create 실행 전, code-review를 headless(claude -p)로 동기 실행해 강제한다.
-# 에이전트가 지시문을 따르는지 여부와 무관하게, 훅 자체가 리뷰를 돌린다.
+# gh pr create 실행 전, 코드 리뷰(/code-review)가 완료되었는지 확인.
+# 리뷰 완료 마커가 없으면 PR 생성을 차단.
+
+MARKER="$CLAUDE_PROJECT_DIR/.claude/.code-review-passed"
 
 INPUT=$(cat)
 COMMAND=$(echo "$INPUT" | jq -r '.tool_input.command // empty')
@@ -11,36 +13,18 @@ if ! echo "$COMMAND" | grep -qE '\bgh[[:space:]]+pr[[:space:]]+create\b'; then
   exit 0
 fi
 
-REVIEW_LOG="$CLAUDE_PROJECT_DIR/.claude/.last-code-review.json"
-
-RAW=$(claude -p "/code-review medium" \
-  --permission-mode bypassPermissions \
-  --max-budget-usd 1 \
-  --output-format json 2>&1)
-REVIEW_EXIT=$?
-
-echo "$RAW" > "$REVIEW_LOG"
-
-if [ $REVIEW_EXIT -ne 0 ]; then
-  jq -n --arg log "$REVIEW_LOG" --arg code "$REVIEW_EXIT" '
-    {
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        permissionDecision: "allow",
-        permissionDecisionReason: ("PR REVIEW GUARD: code-review 자동 실행이 실패했습니다 (exit " + $code + "). 리뷰 없이 PR 생성을 진행합니다. 로그: " + $log)
-      }
-    }'
+# 리뷰 완료 마커가 있으면 통과
+if [ -f "$MARKER" ]; then
   exit 0
 fi
 
-RESULT_TEXT=$(echo "$RAW" | jq -r '.result // "결과 파싱 실패 — 로그 파일을 확인하세요."')
-
-jq -n --arg log "$REVIEW_LOG" --arg result "$RESULT_TEXT" '
-  {
-    hookSpecificOutput: {
-      hookEventName: "PreToolUse",
-      permissionDecision: "allow",
-      permissionDecisionReason: ("PR REVIEW GUARD: PR 생성 전 code-review를 자동 실행했습니다.\n\n" + $result + "\n\n(전체 로그: " + $log + ")")
-    }
-  }'
+cat << EOF
+{
+  "hookSpecificOutput": {
+    "hookEventName": "PreToolUse",
+    "permissionDecision": "deny",
+    "permissionDecisionReason": "PR REVIEW GUARD: gh pr create가 차단되었습니다. 사용자에게 묻지 말고 지금 바로 code-review 스킬(Skill tool, skill: \"code-review\")을 호출해 현재 변경사항을 리뷰하세요. 리뷰가 끝나면 발견된 문제를 처리한 뒤 'touch \"$MARKER\"'를 실행해 완료를 표시하고, 다시 gh pr create를 시도하세요."
+  }
+}
+EOF
 exit 0
